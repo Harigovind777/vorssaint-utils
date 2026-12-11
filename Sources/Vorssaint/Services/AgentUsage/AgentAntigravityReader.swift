@@ -12,6 +12,8 @@ import SQLite3
 /// titles, previews, prompts, and replies are never read.
 enum AgentAntigravityReader {
     static let folder = ".gemini/antigravity"
+    static let cliFolder = ".gemini/antigravity-cli"
+    static let folders = [folder, cliFolder]
     static let database = "conversation_summaries.db"
 
     struct Summary: Equatable {
@@ -24,19 +26,56 @@ enum AgentAntigravityReader {
             .appending(path: database, directoryHint: .notDirectory)
     }
 
+    static func databaseURLs(home: URL) -> [URL] {
+        folders.map {
+            home.appending(path: $0, directoryHint: .isDirectory)
+                .appending(path: database, directoryHint: .notDirectory)
+        }
+    }
+
     /// True when the Antigravity desktop app, `agy` CLI, or local data folder
     /// is present on this Mac.
     static func isInstalled(home: URL, searchPath: String? = ProcessInfo.processInfo.environment["PATH"]) -> Bool {
-        if modified(databaseURL(home: home).path) != nil { return true }
-        var directory: ObjCBool = false
-        let dataFolder = home.appending(path: folder, directoryHint: .isDirectory).path
-        if FileManager.default.fileExists(atPath: dataFolder, isDirectory: &directory), directory.boolValue {
-            return true
+        for url in databaseURLs(home: home) where modified(url.path) != nil { return true }
+        for rel in folders {
+            var directory: ObjCBool = false
+            let dataFolder = home.appending(path: rel, directoryHint: .isDirectory).path
+            if FileManager.default.fileExists(atPath: dataFolder, isDirectory: &directory), directory.boolValue {
+                return true
+            }
         }
         if NSWorkspace.shared.urlForApplication(withBundleIdentifier: AgentAntigravityServer.appBundleIdentifier) != nil {
             return true
         }
         return AgentAntigravityServer.executable(home: home, searchPath: searchPath) != nil
+    }
+
+    /// Latest modification timestamp across both Antigravity Desktop and CLI databases.
+    static func modified(home: URL) -> Date? {
+        var latest: Date?
+        for url in databaseURLs(home: home) {
+            if let date = modified(url.path) {
+                latest = latest.map { max($0, date) } ?? date
+            }
+        }
+        return latest
+    }
+
+    /// Reads and merges live sessions across both `~/.gemini/antigravity` and `~/.gemini/antigravity-cli`.
+    static func read(home: URL, since horizon: Date = .distantPast, now: Date = Date()) -> Summary {
+        var merged = Summary()
+        var seenIDs = Set<String>()
+        for url in databaseURLs(home: home) {
+            let part = read(at: url.path, since: horizon, now: now)
+            if let last = part.lastActivity {
+                merged.lastActivity = merged.lastActivity.map { max($0, last) } ?? last
+            }
+            for session in part.live where seenIDs.insert(session.id).inserted {
+                merged.live.append(session)
+            }
+        }
+        merged.live.sort { $0.lastActivity > $1.lastActivity }
+        return merged
     }
 
     /// When `conversation_summaries.db` or its write-ahead log last changed;
@@ -58,14 +97,32 @@ enum AgentAntigravityReader {
         var info = stat()
         guard stat(path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return Summary() }
 
+        if let summary = readDatabase(at: path, uriMode: false, since: horizon, now: now) {
+            return summary
+        }
+        // Fallback for WAL-mode databases when no -shm file exists on disk (SQLITE_CANTOPEN on read-only open).
+        return readDatabase(at: path, uriMode: true, since: horizon, now: now) ?? Summary()
+    }
+
+    private static func readDatabase(at path: String, uriMode: Bool, since horizon: Date, now: Date) -> Summary? {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
-            return Summary()
+        let target: String
+        let flags: Int32
+        if uriMode {
+            let url = URL(fileURLWithPath: path)
+            target = "\(url.absoluteString)?immutable=1"
+            flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI
+        } else {
+            target = path
+            flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
+        }
+        guard sqlite3_open_v2(target, &db, flags, nil) == SQLITE_OK else {
+            return nil
         }
         sqlite3_busy_timeout(db, 2000)
 
-        guard tableExists(db, "conversation_summaries") else { return Summary() }
+        guard tableExists(db, "conversation_summaries") else { return nil }
         let cols = columns(of: db, table: "conversation_summaries")
         guard cols.contains("conversation_id"), cols.contains("last_modified_time") else { return Summary() }
 

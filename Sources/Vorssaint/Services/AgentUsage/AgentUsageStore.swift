@@ -654,7 +654,8 @@ struct AgentLogRoot: Equatable {
         } : []
         return claude + [(AgentProvider.codex, ".codex/sessions"), (.codex, ".codex/archived_sessions"),
          (.opencode, ".local/share/opencode"), (.copilot, ".copilot/session-state"),
-         (.cursor, ".cursor/projects"), (.antigravity, AgentAntigravityReader.folder)].compactMap { provider, path in
+         (.cursor, ".cursor/projects"), (.antigravity, AgentAntigravityReader.folder),
+         (.antigravity, AgentAntigravityReader.cliFolder)].compactMap { provider, path in
             guard providers.contains(provider) else { return nil }
             return AgentLogRoot(provider: provider, url: canonical(home.appending(path: path, directoryHint: .isDirectory)))
         }

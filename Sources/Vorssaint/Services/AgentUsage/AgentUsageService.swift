@@ -492,8 +492,7 @@ final class AgentUsageService: ObservableObject {
         }
         var changed = false
         if enabled.contains(.antigravity) {
-            let dbPath = AgentAntigravityReader.databaseURL(home: home).path
-            let modified = AgentAntigravityReader.modified(dbPath)
+            let modified = AgentAntigravityReader.modified(home: home)
             if modified != antigravityModified || (!antigravitySummary.live.isEmpty && antigravitySummary.live.contains { now.timeIntervalSince($0.lastActivity) >= NotchAgentSupport.idleTurn }) {
                 if readAntigravityLocal(now: now) { changed = true }
             }
@@ -1025,11 +1024,10 @@ final class AgentUsageService: ObservableObject {
             store.clearLimits(.antigravity)
         }
         let limitsChanged = store.limits[.antigravity] != previousLimits
-        let dbPath = AgentAntigravityReader.databaseURL(home: home).path
-        let modified = AgentAntigravityReader.modified(dbPath)
+        let modified = AgentAntigravityReader.modified(home: home)
         guard modified != antigravityModified || (refreshActive && !antigravitySummary.live.isEmpty) else { return limitsChanged }
         antigravityModified = modified
-        let next = AgentAntigravityReader.read(at: dbPath, since: now.addingTimeInterval(-Self.horizon), now: now)
+        let next = AgentAntigravityReader.read(home: home, since: now.addingTimeInterval(-Self.horizon), now: now)
         if store.reportsTransitions, modified != nil {
             let activeIDs = Set(next.live.map(\.id))
             for session in antigravitySummary.live where !activeIDs.contains(session.id) {
